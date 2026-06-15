@@ -1,12 +1,6 @@
 import { onMounted, onUnmounted, type Ref } from 'vue'
 import { useDebounceFn } from '@vueuse/core'
-
-type EChartsInstance = {
-  resize: () => void
-  dispose: () => void
-  setOption: (option: any, notMerge?: boolean) => void
-  on: (event: string, handler: (params: any) => void) => void
-} | null
+import type { EChartsInstance } from '@/types/echarts'
 
 export function useResize(chartRefs: Ref<EChartsInstance>[], delay = 300) {
   const debouncedResize = useDebounceFn(() => {

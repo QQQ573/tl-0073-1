@@ -5,6 +5,7 @@ import { X, TrendingDown } from 'lucide-vue-next'
 import { useInventoryStore } from '@/stores/inventoryStore'
 import { useSingleResize } from '@/composables/useResize'
 import { formatTime } from '@/utils'
+import type { EChartsInstance } from '@/types/echarts'
 
 const props = defineProps<{
   visible: boolean
@@ -16,13 +17,6 @@ const emit = defineEmits<{
 }>()
 
 const inventoryStore = useInventoryStore()
-
-type EChartsInstance = {
-  resize: () => void
-  dispose: () => void
-  setOption: (option: any, notMerge?: boolean) => void
-  on: (event: string, handler: (params: any) => void) => void
-} | null
 
 const chartContainer = ref<HTMLElement | null>(null)
 const chartInstance = ref<EChartsInstance>(null)

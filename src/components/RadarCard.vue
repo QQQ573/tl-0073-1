@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
-import * as echarts from 'echarts'
+import { ref, computed, watch } from 'vue'
 import { useInventoryStore } from '@/stores/inventoryStore'
 import { useFilterStore } from '@/stores/filterStore'
-import { useSingleResize } from '@/composables/useResize'
 import { useDevice } from '@/composables/useDevice'
+import { useRadarChart } from '@/composables/useRadarChart'
+import type { RadarChartContext } from '@/types/echarts'
 import type { SeriesInventory } from '@/types'
 
 const props = defineProps<{
@@ -19,282 +19,67 @@ const inventoryStore = useInventoryStore()
 const filterStore = useFilterStore()
 const { isReadOnly } = useDevice()
 
-type EChartsInstance = {
-  resize: () => void
-  dispose: () => void
-  setOption: (option: any, notMerge?: boolean) => void
-  on: (event: string, handler: (params: any) => void) => void
-} | null
-
 const chartContainer = ref<HTMLElement | null>(null)
-const chartInstance = ref<EChartsInstance>(null)
-const lastClickTime = ref(0)
-const CLICK_DELAY = 300
-const animationFrame = ref(0)
 
 const machine = computed(() => inventoryStore.getMachineById(props.machineId))
 const isHighlighted = computed(() => filterStore.isMachineHighlighted(props.machineId))
 const hasLowStock = computed(() => inventoryStore.hasLowStock(props.machineId))
-const lowStockIndices = computed(() => {
+const lowStockIndices = computed((): number[] => {
   if (!machine.value) return []
   return machine.value.series
     .map((s, i) => (s.isLowStock && !s.isRestocked) ? i : -1)
     .filter(i => i >= 0)
 })
 
-function getSeriesColor(series: SeriesInventory, index: number): string {
-  const seriesDef = inventoryStore.seriesList[index]
-  if (series.isLowStock && !series.isRestocked) return '#ff3b30'
-  if (series.isRestocked) return '#007aff'
-  return seriesDef.color
-}
-
-function buildRadarOption(flashState = 0): any {
-  if (!machine.value) return {}
-
-  const { seriesList } = inventoryStore
-  
-  const indicators = seriesList.map((series, index) => {
-    const seriesInv = machine.value!.series[index]
-    let nameColor = '#a1a1aa'
-    if (seriesInv.isLowStock && !seriesInv.isRestocked) {
-      nameColor = flashState > 0.5 ? '#ff3b30' : '#ff6b60'
-    } else if (seriesInv.isRestocked) {
-      nameColor = '#007aff'
-    }
-    return {
-      name: series.name,
-      max: 12,
-      color: nameColor,
-    }
-  })
-
-  const stockValues = machine.value.series.map(s => s.stock)
-
+function getContext(): RadarChartContext | null {
+  if (!machine.value) return null
   return {
-    radar: {
-      indicator: indicators,
-      shape: 'polygon',
-      splitNumber: 4,
-      center: ['50%', '55%'],
-      radius: '65%',
-      axisName: {
-        color: (params: any) => {
-          const idx = params.indicatorIndex ?? params.dataIndex
-          if (idx == null) return '#a1a1aa'
-          const seriesInv = machine.value!.series[idx]
-          if (!seriesInv) return '#a1a1aa'
-          if (seriesInv.isLowStock && !seriesInv.isRestocked) {
-            return flashState > 0.5 ? '#ff3b30' : '#ff6b60'
-          } else if (seriesInv.isRestocked) {
-            return '#007aff'
-          }
-          return '#a1a1aa'
-        },
-        fontSize: 10,
-        fontFamily: 'Space Grotesk, sans-serif',
-        fontWeight: (params: any) => {
-          const idx = params.indicatorIndex ?? params.dataIndex
-          if (idx == null) return 'normal'
-          const seriesInv = machine.value!.series[idx]
-          return (seriesInv?.isLowStock && !seriesInv?.isRestocked) ? 'bold' : 'normal'
-        },
-      },
-      splitLine: {
-        lineStyle: {
-          color: 'rgba(255,255,255,0.08)',
-        },
-      },
-      splitArea: {
-        show: false,
-      },
-      axisLine: {
-        lineStyle: {
-          color: 'rgba(255,255,255,0.1)',
-        },
-      },
-    },
-    series: [
-      {
-        type: 'radar',
-        data: [
-          {
-            value: stockValues,
-            name: '库存',
-            symbol: 'circle',
-            symbolSize: 10,
-            areaStyle: {
-              color: new echarts.graphic.RadialGradient(0.5, 0.5, 1, [
-                { offset: 0, color: 'rgba(139,92,246,0.4)' },
-                { offset: 1, color: 'rgba(255,45,120,0.15)' },
-              ]),
-            },
-            lineStyle: {
-              width: 2,
-              color: '#8b5cf6',
-            },
-            itemStyle: {
-              color: '#ff2d78',
-              borderColor: '#fff',
-              borderWidth: 2,
-              shadowColor: 'rgba(255,45,120,0.6)',
-              shadowBlur: 8,
-            },
-            emphasis: {
-              itemStyle: {
-                borderWidth: 3,
-                shadowBlur: 12,
-              },
-            },
-          },
-        ],
-        z: 1,
-      },
-    ],
-    tooltip: {
-      trigger: 'item',
-      backgroundColor: 'rgba(10,10,15,0.95)',
-      borderColor: 'rgba(139,92,246,0.5)',
-      borderWidth: 1,
-      textStyle: {
-        color: '#fff',
-        fontSize: 12,
-      },
-      formatter: () => {
-        if (!machine.value) return ''
-        return machine.value.series
-          .map((s, i) => {
-            const series = inventoryStore.seriesList[i]
-            let flag = ''
-            if (s.isLowStock && !s.isRestocked) flag = ' 🔴低库存'
-            else if (s.isRestocked) flag = ' 🔵已补货'
-            return `${series.name}: ${s.stock} 盒${flag}`
-          })
-          .join('<br/>')
-      },
-    },
+    seriesList: inventoryStore.seriesList,
+    machineSeries: machine.value.series,
   }
 }
 
-let animationTimer: number | null = null
-let flashOn = false
-
-function initChart() {
-  if (!chartContainer.value) return
-  
-  chartInstance.value = echarts.init(chartContainer.value, 'dark')
-  updateChart()
-  startAnimation()
-  
-  chartInstance.value.on('click', handleChartClick)
+function getLowStockIndices(): number[] {
+  return lowStockIndices.value
 }
 
-function handleChartClick(params: any) {
-  const now = Date.now()
-  
-  if (now - lastClickTime.value < CLICK_DELAY) {
-    emit('dblclick', props.machineId)
-    lastClickTime.value = 0
-    return
-  }
-  
-  lastClickTime.value = now
-  
-  setTimeout(() => {
-    if (lastClickTime.value === now && !isReadOnly.value) {
-      handleRadarClick(params)
-    }
-  }, CLICK_DELAY)
+function handleDblclick(id: number) {
+  emit('dblclick', id)
 }
 
-function handleRadarClick(params: any) {
+function handleRadarClick(index: number) {
   if (!machine.value || isReadOnly.value) return
-  
-  let targetIndex: number | null = null
-  
-  if (params.dataIndex != null && params.dataIndex >= 0 && params.dataIndex < machine.value.series.length) {
-    targetIndex = params.dataIndex
-  }
-  
-  if (params.indicatorIndex != null && params.indicatorIndex >= 0 && params.indicatorIndex < machine.value.series.length) {
-    targetIndex = params.indicatorIndex
-  }
-  
-  if (targetIndex == null && params.name && typeof params.name === 'string') {
-    const foundIndex = inventoryStore.seriesList.findIndex(s => s.name === params.name)
-    if (foundIndex >= 0) {
-      targetIndex = foundIndex
-    }
-  }
-  
-  if (targetIndex != null && targetIndex >= 0 && targetIndex < machine.value.series.length) {
-    const targetSeries = machine.value.series[targetIndex]
-    if (targetSeries.isLowStock && !targetSeries.isRestocked) {
-      inventoryStore.markRestocked(props.machineId, targetSeries.seriesId)
-    }
+  const targetSeries = machine.value.series[index]
+  if (targetSeries.isLowStock && !targetSeries.isRestocked) {
+    inventoryStore.markRestocked(props.machineId, targetSeries.seriesId)
   }
 }
 
-function handleLegendClick(index: number) {
-  if (!machine.value || isReadOnly.value) return
-  
-  const series = machine.value.series[index]
-  if (series.isLowStock && !series.isRestocked) {
-    inventoryStore.markRestocked(props.machineId, series.seriesId)
-  }
+function checkReadOnly(): boolean {
+  return isReadOnly.value
 }
 
-function startAnimation() {
-  stopAnimation()
-  if (lowStockIndices.value.length > 0) {
-    flashOn = true
-    animationTimer = window.setInterval(() => {
-      flashOn = !flashOn
-      updateChart(flashOn ? 1 : 0)
-    }, 500)
-  }
-}
-
-function stopAnimation() {
-  if (animationTimer) {
-    clearInterval(animationTimer)
-    animationTimer = null
-  }
-}
-
-function updateChart(state = 0) {
-  if (!chartInstance.value) return
-  const option = buildRadarOption(state)
-  chartInstance.value.setOption(option, false)
-}
-
-watch(() => machine.value?.series, () => {
-  updateChart()
-}, { deep: true })
+const { getSeriesColor, updateChart } = useRadarChart({
+  machineId: props.machineId,
+  chartContainer,
+  getContext,
+  getLowStockIndices,
+  onDblclick: handleDblclick,
+  onRadarClick: handleRadarClick,
+  isReadOnly: checkReadOnly,
+})
 
 watch(isHighlighted, () => {
   updateChart()
 })
 
-watch(lowStockIndices, (newVal, oldVal) => {
-  if (newVal.length > 0 && oldVal.length === 0) {
-    startAnimation()
-  } else if (newVal.length === 0 && oldVal.length > 0) {
-    stopAnimation()
-    updateChart(0)
+function handleLegendClick(index: number) {
+  if (!machine.value || isReadOnly.value) return
+  const series = machine.value.series[index]
+  if (series.isLowStock && !series.isRestocked) {
+    inventoryStore.markRestocked(props.machineId, series.seriesId)
   }
-})
-
-useSingleResize(chartInstance, 300)
-
-onMounted(() => {
-  initChart()
-})
-
-onUnmounted(() => {
-  stopAnimation()
-  chartInstance.value?.dispose()
-})
+}
 </script>
 
 <template>
@@ -310,9 +95,9 @@ onUnmounted(() => {
       <span class="machine-id">机器 #{{ machineId }}</span>
       <span v-if="hasLowStock && isHighlighted" class="low-stock-dot"></span>
     </div>
-    
+
     <div ref="chartContainer" class="chart-container"></div>
-    
+
     <div class="stock-legend" v-if="machine">
       <div
         v-for="(series, index) in machine.series"
@@ -327,19 +112,19 @@ onUnmounted(() => {
       >
         <span
           class="legend-dot"
-          :style="{ backgroundColor: getSeriesColor(series, index) }"
+          :style="{ backgroundColor: getSeriesColor(series as SeriesInventory, index) }"
         ></span>
         <span class="legend-text">{{ inventoryStore.seriesList[index].name }}</span>
         <span class="legend-stock">{{ series.stock }}</span>
-        <span 
-          v-if="series.isLowStock && !series.isRestocked && !isReadOnly" 
+        <span
+          v-if="series.isLowStock && !series.isRestocked && !isReadOnly"
           class="restock-badge"
           @click.stop="handleLegendClick(index)"
         >
           补货
         </span>
-        <span 
-          v-if="series.isRestocked" 
+        <span
+          v-if="series.isRestocked"
           class="restocked-badge"
         >
           已补货
